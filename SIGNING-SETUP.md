@@ -21,11 +21,23 @@ create table sign_requests (
   expires_at timestamptz
 );
 alter table sign_requests enable row level security;
-create policy "anon read" on sign_requests for select using (true);
-create policy "anon sign" on sign_requests for update using (true) with check (true);
+-- no policies: tenants never touch the table directly
 ```
+Then run **`sql/dropbox-lockdown.sql`** from this repo (safe to re-run). It
+gives tenant pages a handful of functions that take a token and return or
+change only that one row, and removes all direct anon access to
+`sign_requests`, `intake_invites`, `intake_submissions` and the `intake`
+storage bucket.
 
-Trust model: same as intake — tokens are long and random, links expire after
-30 days, and the row is deleted as soon as the signature is pulled into the
-report. Photos travel as small embedded thumbnails; originals never leave the
-main project's private storage.
+> Older setups created `"anon read"` / `"anon sign"` policies with
+> `using (true)`. Those let anyone holding the public anon key (it is in
+> `config.js`) list every signing request and invite. Running
+> `sql/dropbox-lockdown.sql` removes them.
+
+Trust model: tokens are long and random, and a token only ever unlocks its
+own row — the anon key alone can list nothing. Links expire after 30 days
+(expired rows no longer return the document), a request can be signed only
+once, the tenant can add comments but can't edit the document, and the row is
+deleted as soon as the signature is pulled into the report. Photos travel as
+small embedded thumbnails; originals never leave the main project's private
+storage. The landlord app uses the drop-box service key, so it is unaffected.

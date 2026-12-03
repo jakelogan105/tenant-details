@@ -138,6 +138,14 @@ if (!window.__phView) {
   }
   if (!URL0 || !KEY || !TOKEN) { msg('This link is incomplete.<br>Please ask your landlord or agent to send it again.'); return; }
   var H = { apikey: KEY, Authorization: 'Bearer ' + KEY, 'Content-Type': 'application/json' };
+  // the drop-box hands out one row per token through these functions —
+  // the anon key can't read the sign_requests table directly
+  function rpc(fn, args) {
+    return fetch(URL0 + '/rest/v1/rpc/' + fn, { method: 'POST', headers: H, body: JSON.stringify(args) });
+  }
+  // TRANSITION: until dropbox-lockdown.sql has run, the functions don't exist
+  // (404) — fall back to the old direct table calls. Delete once it has run.
+  function legacy(r) { return r.status === 404; }
 
   var CT = { new: ['NEW', '#0e7490', '#e0f4fa'], good: ['GOOD', '#15803d', '#e3f6e9'], worn: ['WORN', '#a16207', '#faf3d9'], damaged: ['DAMAGED', '#b91c1c', '#fbe7e5'] };
   var TN = { checkin: 'Inventory & Check-in', checkout: 'Check-out', interim: 'Interim inspection', general: 'Condition' };
@@ -487,19 +495,21 @@ if (!window.__phView) {
       if (mode === 'photo' && !photoSig) { out.innerHTML = '<span class="err">Please photograph your signature first.</span>'; return; }
       if (mode === 'draw' && !drawn) { out.innerHTML = '<span class="err">Please draw your signature in the box.</span>'; return; }
       btn.disabled = true; out.textContent = 'Sending…';
-      fetch(URL0 + '/rest/v1/sign_requests?token=eq.' + encodeURIComponent(TOKEN), {
-        method: 'PATCH', headers: Object.assign({ Prefer: 'return=representation' }, H),
-        body: JSON.stringify((function () {
-          var b = { signed: true, signer_name: nm, signature: mode === 'photo' ? photoSig : pad.toDataURL('image/png'), signed_at: new Date().toISOString() };
-          if (MYC.length && window.__REP) {
-            MYC.forEach(function (c) { c.by = nm; });
-            b.payload = Object.assign({}, window.__REP, { tenantComments: (window.__REP.tenantComments || []).concat(MYC) });
-          }
-          return b;
-        })())
-      }).then(function (r) {
-        if (!r.ok) throw new Error(r.status);
-        return r.json();
+      var sig = mode === 'photo' ? photoSig : pad.toDataURL('image/png');
+      MYC.forEach(function (c) { c.by = nm; });
+      rpc('sign_sign_request', { p_token: TOKEN, p_signer_name: nm, p_signature: sig, p_comments: MYC.length ? MYC : null }).then(function (r) {
+        if (!legacy(r)) {
+          if (!r.ok) throw new Error(r.status);
+          return r.json().then(function (ok) { return ok === true ? [1] : []; });
+        }
+        return fetch(URL0 + '/rest/v1/sign_requests?token=eq.' + encodeURIComponent(TOKEN), {
+          method: 'PATCH', headers: Object.assign({ Prefer: 'return=representation' }, H),
+          body: JSON.stringify((function () {
+            var b = { signed: true, signer_name: nm, signature: sig, signed_at: new Date().toISOString() };
+            if (MYC.length && window.__REP) b.payload = Object.assign({}, window.__REP, { tenantComments: (window.__REP.tenantComments || []).concat(MYC) });
+            return b;
+          })())
+        }).then(function (r2) { if (!r2.ok) throw new Error(r2.status); return r2.json(); });
       }).then(function (upd) {
         if (!upd || !upd.length) throw new Error('gone');   // row withdrawn — don't show a false success
         document.querySelector('.sig').innerHTML = '<div class="k">DECLARATION</div><p class="ok" style="font-size:15px;">✓ Signed — thank you, ' + esc(nm) + '.</p><p>Your landlord or agent now has a record of your signature against this document. You can close this page; keep the link if you\u2019d like to re-read it.</p>';
@@ -508,7 +518,11 @@ if (!window.__phView) {
     };
   }
 
-  fetch(URL0 + '/rest/v1/sign_requests?token=eq.' + encodeURIComponent(TOKEN) + '&select=payload,signed,signer_name,expires_at', { headers: H })
+  rpc('get_sign_request', { p_token: TOKEN })
+    .then(function (r) {
+      if (legacy(r)) r = fetch(URL0 + '/rest/v1/sign_requests?token=eq.' + encodeURIComponent(TOKEN) + '&select=payload,signed,signer_name,expires_at', { headers: H });
+      return r;
+    })
     .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
     .then(function (rows) {
       if (!rows.length) { msg('This signing link is no longer active.<br>It may have been completed or withdrawn — ask your landlord or agent for a fresh one.'); return; }
